@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>全格式本地压缩与解压工具</title>
-  <!-- 压缩模块继续使用轻量高速的 fflate -->
+  <!-- 压缩与重新打包使用轻量高速的 fflate -->
   <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
   <style>
-    :root { --primary: #f6821f; --bg: #f8fafc; --card: #ffffff; --text: #1e293b; }
+    :root { --primary: #f6821f; --primary-hover: #e06d0b; --bg: #f8fafc; --card: #ffffff; --text: #1e293b; }
     body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); max-width: 760px; margin: 40px auto; padding: 0 20px; }
     .card { background: var(--card); border-radius: 12px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); margin-bottom: 24px; }
     h1 { font-size: 1.4rem; margin-top: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -16,12 +16,17 @@
     .drop-zone:hover, .drop-zone.dragover { border-color: var(--primary); background: #fffaf5; }
     .pwd-box { display: none; margin-top: 14px; gap: 8px; align-items: center; }
     .pwd-box input { flex: 1; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; }
-    button { background: var(--primary); color: #fff; border: none; padding: 9px 18px; border-radius: 6px; font-weight: 600; cursor: pointer; }
+    button { background: var(--primary); color: #fff; border: none; padding: 9px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; transition: 0.15s; font-size: 0.88rem; }
+    button:hover:not(:disabled) { background: var(--primary-hover); }
     button:disabled { background: #cbd5e1; cursor: not-allowed; }
-    ul { list-style: none; padding: 0; margin-top: 16px; max-height: 400px; overflow-y: auto; }
+    button.secondary { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+    button.secondary:hover:not(:disabled) { background: #e2e8f0; }
+    .batch-actions { display: none; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    ul { list-style: none; padding: 0; margin-top: 16px; max-height: 400px; overflow-y: auto; border-top: 1px solid #f1f5f9; }
     li { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; border-bottom: 1px solid #f1f5f9; font-size: 0.9rem; gap: 12px; }
     li span { word-break: break-all; }
     li a { color: var(--primary); text-decoration: none; font-weight: 600; white-space: nowrap; }
+    li a:hover { text-decoration: underline; }
     .status { margin-top: 12px; font-size: 0.85rem; color: #64748b; }
   </style>
 </head>
@@ -42,6 +47,13 @@
     </div>
 
     <div class="status" id="unzipStatus">等待选择压缩文件</div>
+
+    <!-- 新增：批量操作按钮栏 -->
+    <div class="batch-actions" id="batchActions">
+      <button id="downloadAllBtn">逐个下载全部文件</button>
+      <button id="repackZipBtn" class="secondary">打包为单个 ZIP 下载（保留目录）</button>
+    </div>
+
     <ul id="fileList"></ul>
   </div>
 
@@ -59,13 +71,11 @@
   <script type="module">
     import { Archive } from './vendor/libarchive.js';
 
-    // 初始化 libarchive.js，指向同源的 Worker 与 WASM 文件
     Archive.init({
       workerUrl: './vendor/worker-bundle.js',
       wasmUrl: './vendor/libarchive.wasm'
     });
 
-    // 通用拖拽事件绑定
     function setupDropZone(zoneId, inputId, onFiles) {
       const zone = document.getElementById(zoneId);
       const input = document.getElementById(inputId);
@@ -80,7 +90,6 @@
       };
     }
 
-    // 触发文件下载
     function triggerDownload(blobOrFile, filename) {
       const url = URL.createObjectURL(blobOrFile);
       const a = document.createElement('a');
@@ -90,7 +99,6 @@
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     }
 
-    // 递归将 libarchive 返回的嵌套目录树扁平化为文件列表
     function flattenFiles(obj, prefix = '', result = []) {
       for (const [key, value] of Object.entries(obj)) {
         const fullPath = prefix ? `${prefix}/${key}` : key;
@@ -109,24 +117,33 @@
     const pwdBox = document.getElementById('pwdBox');
     const pwdInput = document.getElementById('pwdInput');
     const pwdBtn = document.getElementById('pwdBtn');
+    const batchActions = document.getElementById('batchActions');
+    const downloadAllBtn = document.getElementById('downloadAllBtn');
+    const repackZipBtn = document.getElementById('repackZipBtn');
+
     let currentArchive = null;
+    let extractedItems = []; // 保存当前解压出的所有 { path, file }
+    let currentArchiveName = 'extracted';
 
     async function runExtract(archive) {
       try {
         unzipStatus.textContent = '正在调用 WebAssembly 解压，大文件请稍候...';
         const filesTree = await archive.extractFiles();
-        const flatFiles = flattenFiles(filesTree);
+        extractedItems = flattenFiles(filesTree);
 
         fileList.innerHTML = '';
-        if (flatFiles.length === 0) {
+        if (extractedItems.length === 0) {
           unzipStatus.textContent = '压缩包为空或未检测到可提取文件。';
+          batchActions.style.display = 'none';
           return;
         }
 
-        unzipStatus.textContent = `解压完成！共提取 ${flatFiles.length} 个文件：`;
+        unzipStatus.textContent = `解压完成！共提取 ${extractedItems.length} 个文件：`;
         pwdBox.style.display = 'none';
+        // 超过 1 个文件时显示批量下载按钮栏
+        batchActions.style.display = extractedItems.length > 1 ? 'flex' : 'none';
 
-        flatFiles.forEach(({ path, file }) => {
+        extractedItems.forEach(({ path, file }) => {
           const li = document.createElement('li');
           const sizeStr = file.size > 1024 * 1024
             ? `${(file.size / 1024 / 1024).toFixed(2)} MB`
@@ -152,12 +169,60 @@
       }
     }
 
+    // 批量功能 A：逐个自动触发下载（加延迟防浏览器拦截）
+    downloadAllBtn.onclick = async () => {
+      if (extractedItems.length === 0) return;
+      downloadAllBtn.disabled = true;
+      repackZipBtn.disabled = true;
+
+      for (let i = 0; i < extractedItems.length; i++) {
+        const { file } = extractedItems[i];
+        downloadAllBtn.textContent = `正在下载 (${i + 1}/${extractedItems.length})...`;
+        triggerDownload(file, file.name);
+        // 间隔 250ms 触发下一个，避免 Chrome 拦截并发下载
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+
+      downloadAllBtn.textContent = '逐个下载全部文件';
+      downloadAllBtn.disabled = false;
+      repackZipBtn.disabled = false;
+      unzipStatus.textContent = `已触发全部 ${extractedItems.length} 个文件的下载（如被浏览器拦截请允许“下载多个文件”权限）。`;
+    };
+
+    // 批量功能 B：将解压结果重新打包成单个标准 ZIP（保留完整文件夹结构）
+    repackZipBtn.onclick = async () => {
+      if (extractedItems.length === 0) return;
+      downloadAllBtn.disabled = true;
+      repackZipBtn.disabled = true;
+      repackZipBtn.textContent = '正在打包 ZIP...';
+
+      const zipObj = {};
+      for (const { path, file } of extractedItems) {
+        zipObj[path] = new Uint8Array(await file.arrayBuffer());
+      }
+
+      fflate.zip(zipObj, { level: 6 }, (err, data) => {
+        downloadAllBtn.disabled = false;
+        repackZipBtn.disabled = false;
+        repackZipBtn.textContent = '打包为单个 ZIP 下载（保留目录）';
+
+        if (err) {
+          unzipStatus.textContent = '重新打包失败：' + err.message;
+          return;
+        }
+        triggerDownload(new Blob([data], { type: 'application/zip' }), `${currentArchiveName}.zip`);
+      });
+    };
+
     setupDropZone('unzipDrop', 'unzipInput', async (files) => {
       const file = files[0];
       if (!file) return;
 
+      currentArchiveName = file.name.replace(/\.[^/.]+$/, '');
+      extractedItems = [];
       fileList.innerHTML = '';
       pwdBox.style.display = 'none';
+      batchActions.style.display = 'none';
       pwdInput.value = '';
       unzipStatus.textContent = `正在加载 ${file.name}...`;
 
