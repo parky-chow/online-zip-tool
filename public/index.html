@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>全格式本地压缩与解压工具</title>
+  <!-- 压缩模块继续使用轻量高速的 fflate -->
+  <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
+  <style>
+    :root { --primary: #f6821f; --bg: #f8fafc; --card: #ffffff; --text: #1e293b; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    .card { background: var(--card); border-radius: 12px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); margin-bottom: 24px; }
+    h1 { font-size: 1.4rem; margin-top: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .badge { font-size: 0.75rem; background: #fff3e6; color: var(--primary); padding: 3px 8px; border-radius: 4px; font-weight: 600; }
+    .drop-zone { border: 2px dashed #cbd5e1; border-radius: 8px; padding: 36px 20px; text-align: center; cursor: pointer; transition: 0.2s; color: #475569; }
+    .drop-zone:hover, .drop-zone.dragover { border-color: var(--primary); background: #fffaf5; }
+    .pwd-box { display: none; margin-top: 14px; gap: 8px; align-items: center; }
+    .pwd-box input { flex: 1; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; }
+    button { background: var(--primary); color: #fff; border: none; padding: 9px 18px; border-radius: 6px; font-weight: 600; cursor: pointer; }
+    button:disabled { background: #cbd5e1; cursor: not-allowed; }
+    ul { list-style: none; padding: 0; margin-top: 16px; max-height: 400px; overflow-y: auto; }
+    li { display: flex; justify-content: space-between; align-items: center; padding: 9px 12px; border-bottom: 1px solid #f1f5f9; font-size: 0.9rem; gap: 12px; }
+    li span { word-break: break-all; }
+    li a { color: var(--primary); text-decoration: none; font-weight: 600; white-space: nowrap; }
+    .status { margin-top: 12px; font-size: 0.85rem; color: #64748b; }
+  </style>
+</head>
+<body>
+
+  <!-- 模块 1：全格式本地解压 (libarchive.js WASM) -->
+  <div class="card">
+    <h1>全格式在线解压 <span class="badge">支持 ZIP / RAR / 7z / TAR.GZ · 纯本地解析</span></h1>
+    <div class="drop-zone" id="unzipDrop">
+      点击或将压缩包拖拽到此处（支持 .zip, .rar, .7z, .tar.gz, .tgz, .tar, .xz）
+      <input type="file" id="unzipInput" accept=".zip,.rar,.7z,.tar,.gz,.tgz,.bz2,.xz" hidden />
+    </div>
+
+    <!-- 加密压缩包密码输入框 -->
+    <div class="pwd-box" id="pwdBox">
+      <input type="password" id="pwdInput" placeholder="检测到加密压缩包，请输入解压密码..." />
+      <button id="pwdBtn">确认解压</button>
+    </div>
+
+    <div class="status" id="unzipStatus">等待选择压缩文件</div>
+    <ul id="fileList"></ul>
+  </div>
+
+  <!-- 模块 2：在线打包为 ZIP (fflate) -->
+  <div class="card">
+    <h1>在线打包为 ZIP <span class="badge">浏览器本地生成 · 零流量消耗</span></h1>
+    <div class="drop-zone" id="zipDrop">
+      点击或将多个文件拖拽到此处打包
+      <input type="file" id="zipInput" multiple hidden />
+    </div>
+    <div class="status" id="zipStatus">未选择文件</div>
+    <button id="zipBtn" style="margin-top: 12px;" disabled>打包并下载 archive.zip</button>
+  </div>
+
+  <script type="module">
+    import { Archive } from './vendor/libarchive.js';
+
+    // 初始化 libarchive.js，指向同源的 Worker 与 WASM 文件
+    Archive.init({
+      workerUrl: './vendor/worker-bundle.js',
+      wasmUrl: './vendor/libarchive.wasm'
+    });
+
+    // 通用拖拽事件绑定
+    function setupDropZone(zoneId, inputId, onFiles) {
+      const zone = document.getElementById(zoneId);
+      const input = document.getElementById(inputId);
+      zone.onclick = () => input.click();
+      input.onchange = () => onFiles(input.files);
+      zone.ondragover = (e) => { e.preventDefault(); zone.classList.add('dragover'); };
+      zone.ondragleave = () => zone.classList.remove('dragover');
+      zone.ondrop = (e) => {
+        e.preventDefault();
+        zone.classList.remove('dragover');
+        onFiles(e.dataTransfer.files);
+      };
+    }
+
+    // 触发文件下载
+    function triggerDownload(blobOrFile, filename) {
+      const url = URL.createObjectURL(blobOrFile);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    // 递归将 libarchive 返回的嵌套目录树扁平化为文件列表
+    function flattenFiles(obj, prefix = '', result = []) {
+      for (const [key, value] of Object.entries(obj)) {
+        const fullPath = prefix ? `${prefix}/${key}` : key;
+        if (value instanceof File) {
+          result.push({ path: fullPath, file: value });
+        } else if (value && typeof value === 'object') {
+          flattenFiles(value, fullPath, result);
+        }
+      }
+      return result;
+    }
+
+    // ================= 1. libarchive.js 解压逻辑 =================
+    const unzipStatus = document.getElementById('unzipStatus');
+    const fileList = document.getElementById('fileList');
+    const pwdBox = document.getElementById('pwdBox');
+    const pwdInput = document.getElementById('pwdInput');
+    const pwdBtn = document.getElementById('pwdBtn');
+    let currentArchive = null;
+
+    async function runExtract(archive) {
+      try {
+        unzipStatus.textContent = '正在调用 WebAssembly 解压，大文件请稍候...';
+        const filesTree = await archive.extractFiles();
+        const flatFiles = flattenFiles(filesTree);
+
+        fileList.innerHTML = '';
+        if (flatFiles.length === 0) {
+          unzipStatus.textContent = '压缩包为空或未检测到可提取文件。';
+          return;
+        }
+
+        unzipStatus.textContent = `解压完成！共提取 ${flatFiles.length} 个文件：`;
+        pwdBox.style.display = 'none';
+
+        flatFiles.forEach(({ path, file }) => {
+          const li = document.createElement('li');
+          const sizeStr = file.size > 1024 * 1024
+            ? `${(file.size / 1024 / 1024).toFixed(2)} MB`
+            : `${(file.size / 1024).toFixed(1)} KB`;
+
+          const info = document.createElement('span');
+          info.textContent = `${path} (${sizeStr})`;
+
+          const link = document.createElement('a');
+          link.href = '#';
+          link.textContent = '下载';
+          link.onclick = (e) => {
+            e.preventDefault();
+            triggerDownload(file, file.name);
+          };
+
+          li.appendChild(info);
+          li.appendChild(link);
+          fileList.appendChild(li);
+        });
+      } catch (err) {
+        unzipStatus.textContent = `解压失败：${err.message || '密码错误或文件已损坏'}`;
+      }
+    }
+
+    setupDropZone('unzipDrop', 'unzipInput', async (files) => {
+      const file = files[0];
+      if (!file) return;
+
+      fileList.innerHTML = '';
+      pwdBox.style.display = 'none';
+      pwdInput.value = '';
+      unzipStatus.textContent = `正在加载 ${file.name}...`;
+
+      try {
+        currentArchive = await Archive.open(file);
+        const isEncrypted = await currentArchive.hasEncryptedData();
+
+        if (isEncrypted) {
+          unzipStatus.textContent = '该压缩包受密码保护，请输入密码后点击确认。';
+          pwdBox.style.display = 'flex';
+          pwdInput.focus();
+          return;
+        }
+
+        await runExtract(currentArchive);
+      } catch (err) {
+        unzipStatus.textContent = `无法识别的压缩格式或文件损坏：${err.message}`;
+      }
+    });
+
+    pwdBtn.onclick = async () => {
+      if (!currentArchive || !pwdInput.value) return;
+      await currentArchive.usePassword(pwdInput.value);
+      await runExtract(currentArchive);
+    };
+
+    // ================= 2. fflate 压缩逻辑 =================
+    let filesToZip = [];
+    const zipStatus = document.getElementById('zipStatus');
+    const zipBtn = document.getElementById('zipBtn');
+
+    setupDropZone('zipDrop', 'zipInput', (files) => {
+      filesToZip = Array.from(files);
+      zipStatus.textContent = `已选择 ${filesToZip.length} 个文件`;
+      zipBtn.disabled = filesToZip.length === 0;
+    });
+
+    zipBtn.onclick = async () => {
+      zipBtn.disabled = true;
+      zipStatus.textContent = '正在本地读取并压缩...';
+      const zipObj = {};
+      for (const file of filesToZip) {
+        zipObj[file.name] = new Uint8Array(await file.arrayBuffer());
+      }
+      fflate.zip(zipObj, { level: 6 }, (err, data) => {
+        zipBtn.disabled = false;
+        if (err) {
+          zipStatus.textContent = '压缩失败：' + err.message;
+          return;
+        }
+        triggerDownload(new Blob([data], { type: 'application/zip' }), 'archive.zip');
+        zipStatus.textContent = `打包完成！大小：${(data.length / 1024).toFixed(1)} KB`;
+      });
+    };
+  </script>
+</body>
+</html>
