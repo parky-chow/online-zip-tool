@@ -9,6 +9,29 @@
   <style>
     :root { --primary: #f6821f; --primary-hover: #e06d0b; --bg: #f8fafc; --card: #ffffff; --text: #1e293b; }
     body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); max-width: 760px; margin: 40px auto; padding: 0 20px; }
+
+    /* 密码拦截全屏遮罩 */
+    #authOverlay {
+      position: fixed; inset: 0; background: var(--bg); z-index: 9999;
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .auth-box {
+      background: var(--card); padding: 32px 28px; border-radius: 12px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.08); width: 100%; max-width: 340px; text-align: center;
+    }
+    .auth-box h2 { margin: 0 0 18px; font-size: 1.2rem; color: var(--text); }
+    .auth-box input {
+      width: 100%; box-sizing: border-box; padding: 10px 14px; font-size: 1.05rem;
+      letter-spacing: 2px; text-align: center; border: 1px solid #cbd5e1;
+      border-radius: 6px; outline: none; margin-bottom: 12px;
+    }
+    .auth-box input:focus { border-color: var(--primary); }
+    .auth-box button { width: 100%; padding: 10px; font-size: 0.95rem; }
+    .auth-err { color: #ef4444; font-size: 0.85rem; margin-top: 10px; min-height: 1.2em; }
+
+    /* 主应用容器（未验证前隐藏） */
+    #appMain { display: none; }
+
     .card { background: var(--card); border-radius: 12px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); margin-bottom: 24px; }
     h1 { font-size: 1.4rem; margin-top: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .badge { font-size: 0.75rem; background: #fff3e6; color: var(--primary); padding: 3px 8px; border-radius: 4px; font-weight: 600; }
@@ -32,41 +55,100 @@
 </head>
 <body>
 
-  <!-- 模块 1：全格式本地解压 (libarchive.js WASM) -->
-  <div class="card">
-    <h1>全格式在线解压 <span class="badge">支持 ZIP / RAR / 7z / TAR.GZ · 纯本地解析</span></h1>
-    <div class="drop-zone" id="unzipDrop">
-      点击或将压缩包拖拽到此处（支持 .zip, .rar, .7z, .tar.gz, .tgz, .tar, .xz）
-      <input type="file" id="unzipInput" accept=".zip,.rar,.7z,.tar,.gz,.tgz,.bz2,.xz" hidden />
+  <!-- 访问密码验证遮罩（无任何密码提示） -->
+  <div id="authOverlay">
+    <div class="auth-box">
+      <h2>访问验证</h2>
+      <input type="password" id="accessPwdInput" maxlength="8" autocomplete="off" autofocus />
+      <button id="accessPwdBtn">进入</button>
+      <div class="auth-err" id="accessErr"></div>
     </div>
-
-    <!-- 加密压缩包密码输入框 -->
-    <div class="pwd-box" id="pwdBox">
-      <input type="password" id="pwdInput" placeholder="检测到加密压缩包，请输入解压密码..." />
-      <button id="pwdBtn">确认解压</button>
-    </div>
-
-    <div class="status" id="unzipStatus">等待选择压缩文件</div>
-
-    <!-- 新增：批量操作按钮栏 -->
-    <div class="batch-actions" id="batchActions">
-      <button id="downloadAllBtn">逐个下载全部文件</button>
-      <button id="repackZipBtn" class="secondary">打包为单个 ZIP 下载（保留目录）</button>
-    </div>
-
-    <ul id="fileList"></ul>
   </div>
 
-  <!-- 模块 2：在线打包为 ZIP (fflate) -->
-  <div class="card">
-    <h1>在线打包为 ZIP <span class="badge">浏览器本地生成 · 零流量消耗</span></h1>
-    <div class="drop-zone" id="zipDrop">
-      点击或将多个文件拖拽到此处打包
-      <input type="file" id="zipInput" multiple hidden />
+  <!-- 主功能区域 -->
+  <div id="appMain">
+    <!-- 模块 1：全格式本地解压 (libarchive.js WASM) -->
+    <div class="card">
+      <h1>全格式在线解压 <span class="badge">支持 ZIP / RAR / 7z / TAR.GZ · 纯本地解析</span></h1>
+      <div class="drop-zone" id="unzipDrop">
+        点击或将压缩包拖拽到此处（支持 .zip, .rar, .7z, .tar.gz, .tgz, .tar, .xz）
+        <input type="file" id="unzipInput" accept=".zip,.rar,.7z,.tar,.gz,.tgz,.bz2,.xz" hidden />
+      </div>
+
+      <!-- 加密压缩包密码输入框 -->
+      <div class="pwd-box" id="pwdBox">
+        <input type="password" id="pwdInput" placeholder="检测到加密压缩包，请输入解压密码..." />
+        <button id="pwdBtn">确认解压</button>
+      </div>
+
+      <div class="status" id="unzipStatus">等待选择压缩文件</div>
+
+      <!-- 批量操作按钮栏 -->
+      <div class="batch-actions" id="batchActions">
+        <button id="downloadAllBtn">逐个下载全部文件</button>
+        <button id="repackZipBtn" class="secondary">打包为单个 ZIP 下载（保留目录）</button>
+      </div>
+
+      <ul id="fileList"></ul>
     </div>
-    <div class="status" id="zipStatus">未选择文件</div>
-    <button id="zipBtn" style="margin-top: 12px;" disabled>打包并下载 archive.zip</button>
+
+    <!-- 模块 2：在线打包为 ZIP (fflate) -->
+    <div class="card">
+      <h1>在线打包为 ZIP <span class="badge">浏览器本地生成 · 零流量消耗</span></h1>
+      <div class="drop-zone" id="zipDrop">
+        点击或将多个文件拖拽到此处打包
+        <input type="file" id="zipInput" multiple hidden />
+      </div>
+      <div class="status" id="zipStatus">未选择文件</div>
+      <button id="zipBtn" style="margin-top: 12px;" disabled>打包并下载 archive.zip</button>
+    </div>
   </div>
+
+  <!-- 前置同步密码验证脚本 -->
+  <script>
+    (function () {
+      const overlay = document.getElementById('authOverlay');
+      const appMain = document.getElementById('appMain');
+      const input = document.getElementById('accessPwdInput');
+      const btn = document.getElementById('accessPwdBtn');
+      const err = document.getElementById('accessErr');
+
+      function getToday8Digits() {
+        const now = new Date();
+        const y = now.getFullYear();
+        const m = String(now.getMonth() + 1).padStart(2, '0');
+        const d = String(now.getDate()).padStart(2, '0');
+        return `${y}${m}${d}`;
+      }
+
+      function unlock() {
+        overlay.remove();
+        appMain.style.display = 'block';
+        sessionStorage.setItem('site_auth_token', getToday8Digits());
+      }
+
+      // 当前会话已验证过当日密码则直接放行
+      if (sessionStorage.getItem('site_auth_token') === getToday8Digits()) {
+        unlock();
+        return;
+      }
+
+      function verify() {
+        if (input.value.trim() === getToday8Digits()) {
+          unlock();
+        } else {
+          err.textContent = '验证失败';
+          input.value = '';
+          input.focus();
+        }
+      }
+
+      btn.onclick = verify;
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter') verify();
+      };
+    })();
+  </script>
 
   <script type="module">
     import { Archive } from './vendor/libarchive.js';
@@ -122,7 +204,7 @@
     const repackZipBtn = document.getElementById('repackZipBtn');
 
     let currentArchive = null;
-    let extractedItems = []; // 保存当前解压出的所有 { path, file }
+    let extractedItems = [];
     let currentArchiveName = 'extracted';
 
     async function runExtract(archive) {
@@ -140,7 +222,6 @@
 
         unzipStatus.textContent = `解压完成！共提取 ${extractedItems.length} 个文件：`;
         pwdBox.style.display = 'none';
-        // 超过 1 个文件时显示批量下载按钮栏
         batchActions.style.display = extractedItems.length > 1 ? 'flex' : 'none';
 
         extractedItems.forEach(({ path, file }) => {
@@ -169,7 +250,6 @@
       }
     }
 
-    // 批量功能 A：逐个自动触发下载（加延迟防浏览器拦截）
     downloadAllBtn.onclick = async () => {
       if (extractedItems.length === 0) return;
       downloadAllBtn.disabled = true;
@@ -179,7 +259,6 @@
         const { file } = extractedItems[i];
         downloadAllBtn.textContent = `正在下载 (${i + 1}/${extractedItems.length})...`;
         triggerDownload(file, file.name);
-        // 间隔 250ms 触发下一个，避免 Chrome 拦截并发下载
         await new Promise(resolve => setTimeout(resolve, 250));
       }
 
@@ -189,7 +268,6 @@
       unzipStatus.textContent = `已触发全部 ${extractedItems.length} 个文件的下载（如被浏览器拦截请允许“下载多个文件”权限）。`;
     };
 
-    // 批量功能 B：将解压结果重新打包成单个标准 ZIP（保留完整文件夹结构）
     repackZipBtn.onclick = async () => {
       if (extractedItems.length === 0) return;
       downloadAllBtn.disabled = true;
